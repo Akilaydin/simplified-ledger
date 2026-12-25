@@ -1,0 +1,26 @@
+name: simplified-ledger-test
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ledger_tests
+      POSTGRES_USER: ledger
+      POSTGRES_PASSWORD: ledger-test
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledger -d ledger_tests"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  tests:
+    build:
+      context: .
+      dockerfile: backend/Ledger.Tests/Dockerfile
+    environment:
+      LEDGER_TEST_CONNECTION: Host=postgres;Database=ledger_tests;Username=ledger;Password=ledger-test;Timeout=5
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./test-results:/results
