@@ -40,6 +40,7 @@ To verify persistence manually, create an active reservation and a committed tra
 ## Design
 
 - ASP.NET Core (.NET 10), Npgsql and PostgreSQL 16; Next.js App Router with TypeScript. No ORM or external services.
+- References are case-sensitive, unchanged strings of 1–128 ASCII letters/digits or unreserved URL characters (`-`, `_`, `.`, `~`); the exact values `.` and `..` are excluded. The API rejects unsupported references with HTTP 400 before reserving funds, so every accepted key is addressable as one path segment.
 - Amounts are integer EUR cents (`BIGINT` in the database, `long` in C#). Available funds are computed as booked minus reserved. The frontend converts decimal text to integer cents using BigInt, not floating-point multiplication.
 - Each mutation acquires the single ledger row using `SELECT ... FOR UPDATE` at READ COMMITTED, before reading the reference. All writers take locks in the same order. This serializes mutations across API instances; the reference primary key and database checks provide additional protection. Changes to balances and the transaction row are committed atomically, before a success response is sent.
 - Replays return the original transaction in its current state, without changing its amounts or timestamps. Rejected operations dispose the uncommitted transaction, leaving both balances and history unchanged.
@@ -53,7 +54,7 @@ To verify persistence manually, create an active reservation and a committed tra
 | --- | --- |
 | BR-01, BR-02, BR-03 | LedgerStore create/transition; Lifecycle_and_history |
 | BR-04 | Suspenses table and ordered list; Lifecycle_and_history |
-| BR-05 | Strict JSON validation, unique reference PK, amount constraint; Invalid_creation_does_not_change_state |
+| BR-05 | Strict JSON and reference validation, unique reference PK, amount constraint; Invalid_creation_does_not_change_state, Unsupported_references_are_rejected_before_reservation, Reference_length_boundary_and_exact_round_trip |
 | BR-06 | Locked available balance check, database constraints; Rejections_have_no_financial_effect, Competing_creations |
 | BR-07 | Only active-to-final transitions; Rejections_have_no_financial_effect, Commit_and_unwind_cannot_both_win |
 | BR-08 | Same-reference/same-amount and final-state replays; Idempotency_including_final_states_and_rejected_creation |
@@ -70,4 +71,4 @@ To verify persistence manually, create an active reservation and a committed tra
 
 ## Limitations
 
-This is deliberately a local, single-ledger application. The global write lock limits throughput, but simplifies correctness within the specified load. There is no authentication, TLS, pagination or production deployment configuration. Do not expose it to untrusted networks. Use URL-safe transaction references as specified for evaluation. The UI fetches balance and history separately; under another client's concurrent writes, the two reads can temporarily represent different committed snapshots. Refreshing shows current data. An ambiguous connection failure after a commit is resolved by replaying the same reference and action.
+This is deliberately a local, single-ledger application. The global write lock limits throughput, but simplifies correctness within the specified load. There is no authentication, TLS, pagination or production deployment configuration. Do not expose it to untrusted networks. Existing volumes are never rewritten or reset by the reference validation change. Any active legacy reference outside the supported alphabet/length is retained but cannot be transitioned via the API or UI; it requires explicit operator reconciliation before further use. No automatic key renaming or balance changes are performed. The UI fetches balance and history separately; under another client's concurrent writes, the two reads can temporarily represent different committed snapshots. Refreshing shows current data. An ambiguous connection failure after a commit is resolved by replaying the same reference and action.

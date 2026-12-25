@@ -5,6 +5,10 @@ type Balance = { currency: string; bookedMinor: number; reservedMinor: number; a
 type Suspense = { reference: string; amountMinor: number; status: "Suspense" | "Committed" | "Unwound" };
 const euros = (minor: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "EUR" }).format(minor / 100);
 
+// Previously accepted, non-addressable references must never generate transition URLs.
+const addressable = (reference: string) => reference.length >= 1 && reference.length <= 128
+  && reference !== "." && reference !== ".." && !/[^A-Za-z0-9._~-]/.test(reference);
+
 function cents(input: string): number {
   const match = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(input.trim());
   if (!match) throw new Error("Enter a positive amount in euros, with at most two decimal places.");
@@ -87,7 +91,7 @@ export default function Home() {
     {stale && <p role="status">Displayed data may be out of date. Reload the page to retry.</p>}
     <section className="panel"><h2>New reservation</h2>
       <form onSubmit={create}>
-        <label>Reference<input required value={reference} onChange={e => setReference(e.target.value)} placeholder="TX-001" /></label>
+        <label>Reference<input required value={reference} onChange={e => setReference(e.target.value)} placeholder="TX-001" aria-label="Reference" aria-describedby="reference-hint" /><small id="reference-hint">1–128 characters: A–Z, a–z, 0–9, - _ . ~ (not . or ..)</small></label>
         <label>Amount<input required type="text" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} placeholder="200.00" /></label>
         <button type="submit" disabled={busy || stale}>Create suspense</button>
       </form>
@@ -96,10 +100,10 @@ export default function Home() {
       <div className="table-scroll"><table><thead><tr><th>Reference</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>{history.map(row => <tr key={row.reference}><td>{row.reference}</td><td>{euros(row.amountMinor)}</td>
         <td><span className={"status " + row.status.toLowerCase()}>{row.status}</span></td>
-        <td>{row.status === "Suspense" ? <div className="actions">
+        <td>{row.status === "Suspense" ? (addressable(row.reference) ? <div className="actions">
           <button disabled={busy || stale} onClick={() => void mutate("suspenses/" + encodeURIComponent(row.reference) + "/commit")}>Commit</button>
           <button className="secondary" disabled={busy || stale} onClick={() => void mutate("suspenses/" + encodeURIComponent(row.reference) + "/unwind")}>Unwind</button>
-        </div> : "—"}</td></tr>)}
+        </div> : "Unsupported legacy reference — operator reconciliation required.") : "—"}</td></tr>)}
       {!history.length && <tr><td colSpan={4}>{busy && !balance ? "Loading…" : "No transactions yet."}</td></tr>}</tbody></table></div>
     </section>
   </main>;

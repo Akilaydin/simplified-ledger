@@ -101,6 +101,69 @@ public sealed class LedgerApiTests(ApiFixture fixture, ITestOutputHelper output)
         await AssertState(100000, 0, 0);
     }
 
+    [Theory]
+    [InlineData("order/1")]
+    [InlineData("order%2F1")]
+    [InlineData("order%252F1")]
+    [InlineData("order\\1")]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData("a b")]
+    [InlineData(" A")]
+    [InlineData("A ")]
+    [InlineData("a?b")]
+    [InlineData("a#b")]
+    [InlineData("a+b")]
+    [InlineData("a:b")]
+    [InlineData("a\n")]
+    [InlineData("é")]
+    public async Task Unsupported_references_are_rejected_before_reservation(string reference)
+    {
+        await Success(Create("existing", 37), HttpStatusCode.Created);
+        await Rejected(Create(reference, 200), HttpStatusCode.BadRequest);
+        await AssertState(100000, 37, 1);
+    }
+
+    [Fact]
+    public async Task Reference_length_boundary_and_exact_round_trip()
+    {
+        var maxLength = new string('A', 128);
+        await Rejected(Create(maxLength + "A", 1), HttpStatusCode.BadRequest);
+        await AssertState(100000, 0, 0);
+
+        // These are distinct, accepted references, not normalized or compared case-insensitively.
+        var cases = new[] { "order-1", "order_1", "order.1", "order~1", "ORDER-1", ".hidden", "...", maxLength };
+        for (var i = 0; i < cases.Length; i++)
+        {
+            var created = await Success(Create(cases[i], i + 1), HttpStatusCode.Created);
+            Assert.Equal(cases[i], created.Reference);
+            Assert.Equal(i + 1L, created.AmountMinor);
+        }
+        await AssertState(100000, 36, cases.Length);
+        // Ambiguous encoded spellings must not accidentally address a different accepted key.
+        await Rejected(Transition("order%2F1", "commit"), HttpStatusCode.BadRequest);
+        await Rejected(Transition("order%2F1", "unwind"), HttpStatusCode.BadRequest);
+        await AssertState(100000, 36, cases.Length);
+
+        for (var i = 0; i < cases.Length; i++)
+        {
+            var action = i % 2 == 0 ? "commit" : "unwind";
+            var result = await Success(Transition(cases[i], action), HttpStatusCode.OK);
+            Assert.Equal(cases[i], result.Reference);
+            Assert.Equal(i + 1L, result.AmountMinor);
+            Assert.Equal(i % 2 == 0 ? "Committed" : "Unwound", result.Status);
+            Assert.Equal(result, await Success(Transition(cases[i], action), HttpStatusCode.OK));
+        }
+        await AssertState(99984, 0, cases.Length);
+        var history = (await Client.GetFromJsonAsync<Entry[]>("/api/suspenses"))!;
+        for (var i = 0; i < cases.Length; i++)
+        {
+            var row = Assert.Single(history, x => x.Reference == cases[i]);
+            Assert.Equal(i % 2 == 0 ? "Committed" : "Unwound", row.Status);
+            Assert.Equal(i + 1L, row.AmountMinor);
+        }
+    }
+
     [Fact]
     public async Task Rejections_have_no_financial_effect()
     {

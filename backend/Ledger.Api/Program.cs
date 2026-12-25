@@ -79,18 +79,22 @@ app.MapPost("/api/suspenses", async (HttpContext context, LedgerStore store, Can
     {
         using var json = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: ct);
         var root = json.RootElement;
-        if (root.ValueKind != JsonValueKind.Object
-            || !root.TryGetProperty("reference", out var r) || r.ValueKind != JsonValueKind.String
-            || !ValidReference(reference = r.GetString())
-            || !root.TryGetProperty("amountMinor", out var a) || a.ValueKind != JsonValueKind.Number
+        if (root.ValueKind != JsonValueKind.Object)
+            return Error(audit, 400, "invalid_input", "A JSON object is required.");
+        if (!root.TryGetProperty("reference", out var r) || r.ValueKind != JsonValueKind.String)
+            return Error(audit, 400, "invalid_reference", ReferenceError());
+        reference = r.GetString();
+        audit.Reference = reference;
+        if (!ValidReference(reference))
+            return Error(audit, 400, "invalid_reference", ReferenceError());
+        if (!root.TryGetProperty("amountMinor", out var a) || a.ValueKind != JsonValueKind.Number
             || !a.TryGetInt64(out amount) || amount <= 0)
-            return Error(audit, 400, "invalid_input", "Reference and a positive integer amountMinor are required.");
+            return Error(audit, 400, "invalid_input", "A positive integer amountMinor is required.");
     }
     catch (Exception ex) when (ex is JsonException or InvalidOperationException)
     {
         return Error(audit, 400, "invalid_json", "Invalid JSON request.");
     }
-    audit.Reference = reference;
     audit.AmountMinor = amount;
     return Respond(audit, await store.CreateAsync(reference!, amount, ct));
 });
@@ -106,13 +110,20 @@ app.MapPost("/api/suspenses/unwind", (HttpContext context) => MissingReference(c
 await app.Services.GetRequiredService<LedgerStore>().InitializeAsync(app.Logger, app.Lifetime.ApplicationStopping);
 await app.RunAsync();
 
-static bool ValidReference(string? value) => !string.IsNullOrWhiteSpace(value) && !value.Contains('\0');
+// Restrict references to a single, unambiguous URL path segment (RFC 3986 unreserved characters).
+// Dot segments are excluded because clients and proxies may normalize them before routing.
+static bool ValidReference(string? value) =>
+    value is { Length: >= 1 and <= 128 } && value is not "." and not ".."
+    && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '~');
+
+static string ReferenceError() =>
+    "Reference must be 1–128 characters using letters A–Z/a–z, digits, hyphens, underscores, dots or tildes; '.' and '..' are not allowed.";
 
 static IResult MissingReference(HttpContext context, string operation)
 {
     var audit = (OperationAudit)context.Items[typeof(OperationAudit)]!;
     audit.Operation = operation;
-    return Error(audit, 400, "invalid_reference", "Reference is required.");
+    return Error(audit, 400, "invalid_reference", ReferenceError());
 }
 
 static async Task<IResult> Transition(HttpContext context, string reference, string target, LedgerStore store, CancellationToken ct)
@@ -121,7 +132,7 @@ static async Task<IResult> Transition(HttpContext context, string reference, str
     audit.Operation = target == "Committed" ? "commit" : "unwind";
     audit.Reference = reference;
     if (!ValidReference(reference))
-        return Error(audit, 400, "invalid_reference", "Reference is required.");
+        return Error(audit, 400, "invalid_reference", ReferenceError());
     return Respond(audit, await store.TransitionAsync(reference, target, ct));
 }
 
