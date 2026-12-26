@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type ClipboardEvent, type FormEvent } from "react";
 
 type Balance = { currency: string; bookedMinor: number; reservedMinor: number; availableMinor: number };
 type Suspense = { reference: string; amountMinor: number; status: "Suspense" | "Committed" | "Unwound" };
@@ -9,13 +9,41 @@ const euros = (minor: number) => new Intl.NumberFormat("en-US", { style: "curren
 const addressable = (reference: string) => reference.length >= 1 && reference.length <= 128
   && reference !== "." && reference !== ".." && !/[^A-Za-z0-9._~-]/.test(reference);
 
-function cents(input: string): number {
-  const match = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(input.trim());
-  if (!match) throw new Error("Enter a positive amount in euros, with at most two decimal places.");
-  const value = BigInt(match[1]) * 100n + BigInt((match[2] ?? "").padEnd(2, "0"));
-  if (value <= 0n) throw new Error("Enter an amount greater than €0.00.");
-  if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("Amount is out of range.");
-  return Number(value);
+function referenceEditError(value: string): string {
+  if (value.length > 128) return "Reference can contain at most 128 characters.";
+  if (/[^A-Za-z0-9._~-]/.test(value)) return "Use letters, digits, hyphens, underscores, dots or tildes.";
+  return "";
+}
+
+function minorUnits(value: string): bigint {
+  const [whole, fraction = ""] = value.split(/[.,]/);
+  return BigInt(whole || "0") * 100n + BigInt(fraction.padEnd(2, "0"));
+}
+
+function amountEditError(value: string): string {
+  if (/[^0-9.,]/.test(value) || !/^\d*(?:[.,]\d{0,2})?$/.test(value))
+    return "Use digits and one decimal separator (. or ,), with up to two decimal places.";
+  if (minorUnits(value) > BigInt(Number.MAX_SAFE_INTEGER)) return "Amount is out of range.";
+  return "";
+}
+
+function amountSubmitError(value: string): string {
+  const editError = amountEditError(value);
+  if (editError) return editError;
+  if (!value) return "Amount is required.";
+  if (!/\d/.test(value) || /[.,]$/.test(value)) return "Enter a complete amount.";
+  if (minorUnits(value) <= 0n) return "Enter an amount greater than €0.00.";
+  return "";
+}
+
+// Reject the entire paste rather than stripping or silently truncating its contents.
+function checkPaste(event: ClipboardEvent<HTMLInputElement>, check: (value: string) => string, report: (message: string) => void) {
+  const input = event.currentTarget;
+  const pasted = event.clipboardData.getData("text");
+  const next = input.value.slice(0, input.selectionStart ?? 0) + pasted + input.value.slice(input.selectionEnd ?? input.value.length);
+  const message = check(next);
+  if (message) event.preventDefault();
+  report(message ? "Paste rejected. " + message : "");
 }
 
 const refreshError = "Could not refresh ledger. Reload the page to retry.";
@@ -40,6 +68,8 @@ export default function Home() {
   const [history, setHistory] = useState<Suspense[]>([]);
   const [reference, setReference] = useState("");
   const [amount, setAmount] = useState("");
+  const [referenceError, setReferenceError] = useState("");
+  const [amountError, setAmountError] = useState("");
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
@@ -78,6 +108,8 @@ export default function Home() {
           : `Reservation ${reservation.reference} already exists (${reservation.status}). No balance changes.`);
         setReference("");
         setAmount("");
+        setReferenceError("");
+        setAmountError("");
       } else {
         setFeedback(`Reservation ${reservation.reference} ${reservation.status.toLowerCase()}.`);
       }
@@ -98,15 +130,30 @@ export default function Home() {
     }
   }
 
+  function editReference(value: string) {
+    const message = referenceEditError(value);
+    setReferenceError(message ? "Input rejected. " + message : "");
+    if (!message) setReference(value);
+  }
+
+  function editAmount(value: string) {
+    const message = amountEditError(value);
+    setAmountError(message ? "Input rejected. " + message : "");
+    if (!message) setAmount(value);
+  }
+
   function create(event: FormEvent) {
     event.preventDefault();
     if (busy || stale) return;
     setFeedback("");
     setError("");
-    try {
-      if (!reference.trim()) throw new Error("Reference is required.");
-      void mutate("suspenses", { reference, amountMinor: cents(amount) });
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    const refMessage = referenceError || referenceEditError(reference) || (!reference ? "Reference is required." :
+      !addressable(reference) ? "Reference cannot be '.' or '..'." : "");
+    const amountMessage = amountError || amountSubmitError(amount);
+    setReferenceError(refMessage);
+    setAmountError(amountMessage);
+    if (refMessage || amountMessage) return;
+    void mutate("suspenses", { reference, amountMinor: Number(minorUnits(amount)) });
   }
 
   return <main>
@@ -118,15 +165,16 @@ export default function Home() {
     <div role="status" aria-live="polite" className={feedback ? "feedback" : undefined}>{feedback}</div>
     {error && <div role="alert" className="error">{error}</div>}
     <section className="panel"><h2>New reservation</h2>
-      <form onSubmit={create}>
+      <form onSubmit={create} noValidate>
         <label className="reference-label" htmlFor="reference">Reference</label>
-        <input className="reference-input" id="reference" required value={reference} onChange={e => setReference(e.target.value)} placeholder="TX-001" aria-describedby="reference-hint" />
-        <small className="reference-help" id="reference-hint">Unique reservation ID (e.g. TX-001).</small>
+        <input className="reference-input" id="reference" required value={reference} onChange={e => editReference(e.target.value)} onPaste={e => checkPaste(e, referenceEditError, setReferenceError)} placeholder="TX-001" aria-describedby="reference-hint" aria-invalid={!!referenceError} />
+        <small className={"reference-help" + (referenceError ? " field-error" : "")} id="reference-hint" aria-live="polite">{referenceError || "Unique reservation ID (e.g. TX-001)."}</small>
         <label className="amount-label" htmlFor="amount">Amount</label>
         <div className="amount-input">
           <span className="currency-prefix" id="amount-currency">€</span>
-          <input id="amount" required type="text" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} placeholder="200.00" aria-describedby="amount-currency" />
+          <input id="amount" required type="text" inputMode="decimal" value={amount} onChange={e => editAmount(e.target.value)} onPaste={e => checkPaste(e, amountEditError, setAmountError)} placeholder="200.00" aria-describedby="amount-currency amount-error" aria-invalid={!!amountError} />
         </div>
+        <small className="amount-help field-error" id="amount-error" aria-live="polite">{amountError}</small>
         <button type="submit" disabled={busy || stale}>Create suspense</button>
       </form>
     </section>
