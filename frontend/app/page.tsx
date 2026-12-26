@@ -18,11 +18,19 @@ function cents(input: string): number {
   return Number(value);
 }
 
+const refreshError = "Could not refresh ledger. Reload the page to retry.";
+const unknownOutcome = "Could not confirm the operation result. Reload the page to check the ledger before retrying.";
+
+class RejectedOperation extends Error {}
+
 async function api<T>(path: string, init?: RequestInit): Promise<{ data: T; status: number }> {
   const response = await fetch("/api/" + path, { ...init, cache: "no-store" });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(body?.error || "Request failed (" + response.status + ").");
+    // These are explicit rejections from the ledger contract, not uncertain transport failures.
+    if ([400, 404, 409].includes(response.status) && typeof body?.error === "string")
+      throw new RejectedOperation(body.error);
+    throw new Error("Ledger request failed.");
   }
   return { data: await response.json() as T, status: response.status };
 }
@@ -52,13 +60,14 @@ export default function Home() {
   }
 
   useEffect(() => {
-    refresh().catch(e => setError(String(e.message ?? e))).finally(() => setBusy(false));
+    refresh().catch(() => setError(refreshError)).finally(() => setBusy(false));
   }, []);
 
   async function mutate(path: string, body?: { reference: string; amountMinor: number }) {
     setBusy(true);
     setError("");
     setFeedback("");
+    let outcomeUnknown = false;
     try {
       const { data: reservation, status } = await api<Suspense>(path, { method: "POST", ...(body ? {
         headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
@@ -73,10 +82,18 @@ export default function Home() {
         setFeedback(`Reservation ${reservation.reference} ${reservation.status.toLowerCase()}.`);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (e instanceof RejectedOperation) {
+        setError(e.message);
+      } else {
+        outcomeUnknown = true;
+        setStale(true);
+        setError(unknownOutcome);
+      }
     } finally {
-      try { await refresh(); }
-      catch { setError(previous => (previous ? previous + " " : "") + "Could not refresh ledger. Reload to see current state."); }
+      if (!outcomeUnknown) {
+        try { await refresh(); }
+        catch { setError(refreshError); }
+      }
       setBusy(false);
     }
   }
@@ -100,18 +117,16 @@ export default function Home() {
     </section>
     <div role="status" aria-live="polite" className={feedback ? "feedback" : undefined}>{feedback}</div>
     {error && <div role="alert" className="error">{error}</div>}
-    {stale && <p role="status">Displayed data may be out of date. Reload the page to retry.</p>}
     <section className="panel"><h2>New reservation</h2>
       <form onSubmit={create}>
         <label className="reference-label" htmlFor="reference">Reference</label>
-        <input className="reference-input" id="reference" required value={reference} onChange={e => setReference(e.target.value)} placeholder="TX-001" aria-describedby="reference-hint reference-format" />
-        <div className="reference-help">
-          <p id="reference-hint">Choose a unique ID for this reservation (e.g. TX-001). Reuse it to safely retry the same reservation.</p>
-          <small id="reference-format">1–128 characters: A–Z, a–z, 0–9, - _ . ~ (not . or ..)</small>
-        </div>
+        <input className="reference-input" id="reference" required value={reference} onChange={e => setReference(e.target.value)} placeholder="TX-001" aria-describedby="reference-hint" />
+        <small className="reference-help" id="reference-hint">Unique reservation ID (e.g. TX-001).</small>
         <label className="amount-label" htmlFor="amount">Amount</label>
-        <input className="amount-input" id="amount" required type="text" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} placeholder="200.00" aria-describedby="amount-hint" />
-        <small className="amount-help" id="amount-hint">EUR</small>
+        <div className="amount-input">
+          <span className="currency-prefix" id="amount-currency">€</span>
+          <input id="amount" required type="text" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} placeholder="200.00" aria-describedby="amount-currency" />
+        </div>
         <button type="submit" disabled={busy || stale}>Create suspense</button>
       </form>
     </section>
@@ -123,7 +138,7 @@ export default function Home() {
           <button disabled={busy || stale} onClick={() => void mutate("suspenses/" + encodeURIComponent(row.reference) + "/commit")}>Commit</button>
           <button className="secondary" disabled={busy || stale} onClick={() => void mutate("suspenses/" + encodeURIComponent(row.reference) + "/unwind")}>Unwind</button>
         </div> : "Unsupported legacy reference — operator reconciliation required.") : "—"}</td></tr>)}
-      {!history.length && <tr><td colSpan={4}>{busy && !balance ? "Loading…" : "No transactions yet."}</td></tr>}</tbody></table></div>
+      {!history.length && <tr><td colSpan={4}>{!balance ? (busy ? "Loading…" : "Ledger unavailable.") : "No transactions yet."}</td></tr>}</tbody></table></div>
     </section>
   </main>;
 }
