@@ -38,13 +38,14 @@ button.secondary { background: white; color: #214760; }
 button:disabled { opacity: .5; cursor: not-allowed; }
 button:focus-visible, input:focus-visible { outline: 2px solid #176a9b; outline-offset: 2px; }
 .table-scroll { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; text-align: left; }
+table { width: 100%; min-width: 520px; border-collapse: collapse; text-align: left; }
 th, td { padding: 12px 10px; border-bottom: 1px solid #e8edf1; }
 th { font-size: .8rem; color: #526579; }
 td { font-size: .9rem; overflow-wrap: anywhere; }
 td:nth-child(2) { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .actions { display: flex; gap: 8px; }
-.status { display: inline-block; padding: 4px 8px; border-radius: 5px; background: #edf1f5; }
+.actions button { flex-shrink: 0; white-space: nowrap; }
+.status { display: inline-block; white-space: nowrap; padding: 4px 8px; border-radius: 5px; background: #edf1f5; }
 .status.suspense { background: #fff3d4; color: #634b08; }
 .status.committed { background: #e2f5e9; color: #1b593c; }
 .error, .feedback { margin-top: 16px; border: 1px solid; border-radius: 8px; padding: 12px; overflow-wrap: anywhere; }
